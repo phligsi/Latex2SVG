@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LaTeX to SVG</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 16px; color: #222; background: #fff; }
+  textarea { width: 100%; box-sizing: border-box; font: 14px monospace; padding: 8px; }
+  button { padding: 6px 14px; }
+  #preview { border: 1px solid #ddd; min-height: 90px; display: flex; align-items: center; justify-content: center; padding: 16px; margin: 12px 0; overflow: auto; }
+  #preview img { max-width: 100%; }
+  pre { white-space: pre-wrap; }
+  #error { color: #a00; }
+  .note { color: #666; font-size: 14px; }
+</style>
+</head>
+<body>
+<h1>LaTeX to SVG</h1>
+<p class="note">Everything runs in your browser. Nothing is uploaded or stored.</p>
+<p id="status">Loading (about 12 MB the first time)…</p>
+<p><label>Colour <input type="color" id="color" value="#2b363a"></label></p>
+
+<h2>Single formula</h2>
+<textarea id="formula" rows="3">f_O = \cfrac{1}{2\cdot \pi \cdot \sqrt{LC}}</textarea>
+<div id="preview"></div>
+<button id="download" disabled>Download SVG</button>
+<pre id="error"></pre>
+
+<h2>Many formulas from a file</h2>
+<p class="note">
+  <b>.md</b>: <code>$$ … $$</code> blocks, optionally followed by a <code>%%name%%</code> line.<br>
+  <b>.csv</b>: columns <code>valid_flag, equation, filename</code>. The header row is skipped; only rows with flag 1 are used.
+</p>
+<input type="file" id="file" accept=".md,.markdown,.csv" disabled>
+<pre id="log"></pre>
+
+<script type="module">
+import { createTypstCompiler, createTypstRenderer, loadFonts, compilerWrapper, rendererWrapper, JSZip }
+  from './vendor/typst-bundle.js';
+
+const $ = id => document.getElementById(id);
+const FONTS = ['GFSNeohellenicMath', 'GFSNeohellenic', 'GFSNeohellenicIt', 'GFSNeohellenicBold', 'GFSNeohellenicBoldIt']
+  .map(n => `./fonts/${n}.otf`);
+const MITEX = ['lib.typ', 'mitex.typ', 'mitex.wasm', 'specs/mod.typ', 'specs/prelude.typ', 'specs/latex/standard.typ'];
+
+// Same size as the LaTeX version: 10pt scaled by 1.2, with a 1pt border.
+const TEMPLATE = `#import "/mitex/lib.typ": mitex
+#set page(width: auto, height: auto, margin: 1pt, fill: none)
+#set text(font: "GFS Neohellenic", size: 12pt, fill: rgb(sys.inputs.color),
+  top-edge: "bounds", bottom-edge: "bounds")
+#show math.equation: set text(font: ("GFS Neohellenic Math", "GFS Neohellenic"))
+// Matrix and cases spacing as in LaTeX.
+#set math.mat(column-gap: 0.8em)
+#set math.cases(gap: 0.5em)
+#mitex(sys.inputs.formula)
+`;
+
+let compiler, renderer;
+
+async function bytes(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Could not load ${url} (${res.status})`);
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+// The compiler is stored gzipped to keep the repository small.
+async function gunzip(url) {
+  const data = await bytes(url);
+  if (data[0] !== 0x1f || data[1] !== 0x8b) return data;   // already unpacked by the server
+  const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+async function init() {
+  compiler = createTypstCompiler();
+  await compiler.init({
+    getWrapper: () => Promise.resolve(compilerWrapper),
+    getModule: () => gunzip('./vendor/compiler.wasm.gz'),
+    beforeBuild: [loadFonts(await Promise.all(FONTS.map(bytes)), { assets: false })],
+  });
+  renderer = createTypstRenderer();
+  await renderer.init({
+    getWrapper: () => Promise.resolve(rendererWrapper),
+    getModule: () => bytes('./vendor/renderer.wasm'),
+  });
+  for (const f of MITEX) compiler.mapShadow(`/mitex/${f}`, await bytes(`./mitex/${f}`));
+  compiler.addSource('/main.typ', TEMPLATE);
+}
+
+// The renderer adds scripts and an invisible text layer for web viewing; drop them.
+function cleanSvg(text) {
+  const doc = new DOMParser().parseFromString(text, 'text/html');
+  const svg = doc.querySelector('svg');
+  svg.querySelectorAll('script, foreignObject, style').forEach(n => n.remove());
+  for (const el of [svg, ...svg.querySelectorAll('*')]) {
+    for (const a of [...el.attributes]) {
+      if (a.name === 'class' || a.name.startsWith('data-')) el.removeAttribute(a.name);
+    }
+  }
+  const [, , w, h] = svg.getAttribute('viewBox').split(/\s+/);
+  svg.setAttribute('width', `${w}pt`);
+  svg.setAttribute('height', `${h}pt`);
+  return '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(svg);
+}
+
+// Small rewrites so the spacing matches LaTeX: plain | and \| bars stay tight,
+// and the columns of a cases environment are 1em apart.
+function adjust(tex) {
+  const bars = /(\\text[a-z]*\{[^{}]*\}|\\begin\{(?:sub)?array\}\{[^{}]*\}|\\(?:left|right|middle|[bB]igg?[lrm]?)\s*(?:\\[a-zA-Z]+|\\.|.)|\\\\)|(\\\||\|)|\\./g;
+  return tex
+    .replace(bars, (match, keep, bar) => bar ? `\\mathord{${bar === '|' ? '|' : '\\Vert'}}` : match)
+    .replace(/\\begin\{cases\}(?:(?!\\begin)[\s\S])*?\\end\{cases\}/g,
+      block => block.replace(/(?<!\\)&/g, '&\\quad '));
+}
+
+async function render(formula, color) {
+  const out = await compiler.compile({
+    mainFilePath: '/main.typ',
+    inputs: { formula: adjust(formula), color },
+    diagnostics: 'full',
+  });
+  if (!out.result) {
+    throw new Error((out.diagnostics || []).map(d => d.message ?? d).join('\n') || 'Could not typeset this formula.');
+  }
+  const svg = await renderer.runWithSession({ format: 'vector', artifactContent: out.result },
+    session => renderer.renderSvg({ renderSession: session }));
+  return cleanSvg(svg);
+}
+
+// Typst is not safe to call twice at once, so run jobs one after another.
+let queue = Promise.resolve();
+const enqueue = job => (queue = queue.then(job, job));
+
+function save(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+// ---------------------------------------------------------------- single formula
+let current = null, version = 0, timer;
+
+function update() {
+  const mine = ++version;
+  current = null;
+  $('download').disabled = true;
+  clearTimeout(timer);
+  timer = setTimeout(() => enqueue(async () => {
+    if (mine !== version) return;
+    const formula = $('formula').value.trim();
+    $('error').textContent = '';
+    $('preview').replaceChildren();
+    if (!formula) return;
+    try {
+      const svg = await render(formula, $('color').value);
+      if (mine !== version) return;
+      current = svg;
+      const img = new Image();
+      img.alt = formula;
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+      img.onload = () => { img.width = img.naturalWidth * 2.5; };
+      $('preview').replaceChildren(img);
+      $('download').disabled = false;
+    } catch (e) {
+      if (mine === version) $('error').textContent = e.message || String(e);
+    }
+  }), 300);
+}
+
+$('download').onclick = () => save(new Blob([current], { type: 'image/svg+xml' }), 'formula.svg');
+
+// ---------------------------------------------------------------- input files
+// Rows: valid_flag, equation, [filename]. Handles quoted fields like Python's csv module.
+function parseCsv(text) {
+  const rows = [];
+  let row = [], field = '', quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c !== '"') field += c;
+      else if (text[i + 1] === '"') { field += '"'; i++; }
+      else quoted = false;
+    } else if (c === '"' && field === '') quoted = true;
+    else if (c === ',') { row.push(field); field = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(field); rows.push(row); row = []; field = '';
+    } else field += c;
+  }
+  if (field !== '' || row.length) { row.push(field); rows.push(row); }
+  return rows;
+}
+
+function readCsv(text) {
+  return parseCsv(text).slice(1)
+    .filter(r => r.length >= 2 && r[0].trim() === '1' && r[1].trim())
+    .map(r => [r[1].trim(), (r[2] || '').trim() || null]);
+}
+
+function readMarkdown(text) {
+  const items = [];
+  const squash = s => s.split(/\s+/).filter(Boolean).join(' ');
+  let buf = [], inBlock = false;
+  for (const raw of text.split(/\r\n|\r|\n/)) {
+    const line = raw.trim();
+    if (inBlock) {
+      if (line.startsWith('$$')) {
+        inBlock = false;
+        const eq = squash(buf.join(' '));
+        if (eq) items.push([eq, null]);
+      } else buf.push(line);
+    } else if (line.startsWith('$$')) {
+      const rest = line.slice(2);
+      if (rest.endsWith('$$') && rest.length > 2) {
+        const eq = squash(rest.slice(0, -2));
+        if (eq) items.push([eq, null]);
+      } else {
+        inBlock = true;
+        buf = rest.trim() ? [rest] : [];
+      }
+    } else if (line.length > 4 && line.startsWith('%%') && line.endsWith('%%')) {
+      const last = items[items.length - 1];
+      if (last && last[1] === null) last[1] = line.slice(2, -2).trim();
+    }
+  }
+  return items;
+}
+
+// Clean file names, number unnamed ones, de-duplicate.
+function assignNames(items) {
+  const used = new Map();
+  let unnamed = 0;
+  return items.map(([eq, name]) => {
+    let base = (name || '').replace(/[^a-zA-Z0-9_.]/g, '');
+    if (!base) base = `${++unnamed}_equation`;
+    let final = base;
+    if (used.has(base)) {
+      used.set(base, used.get(base) + 1);
+      final = `${base}_${used.get(base)}`;
+    } else used.set(base, 0);
+    return [eq, final];
+  });
+}
+
+$('file').onchange = () => {
+  const file = $('file').files[0];
+  if (!file) return;
+  enqueue(async () => {
+    const log = $('log');
+    $('file').disabled = true;
+    try {
+      const suffix = file.name.toLowerCase().split('.').pop();
+      if (!['csv', 'md', 'markdown'].includes(suffix)) throw new Error('Unsupported file type. Use .md, .markdown or .csv.');
+      const text = (await file.text()).replace(/^﻿/, '');
+      const items = suffix === 'csv' ? readCsv(text) : readMarkdown(text);
+      if (!items.length) throw new Error('No equations found in the file.');
+
+      const named = assignNames(items), zip = new JSZip(), color = $('color').value;
+      let failed = 0;
+      log.textContent = '';
+      for (const [i, [eq, name]] of named.entries()) {
+        const tag = `[${i + 1}/${named.length}]`;
+        try {
+          zip.file(`${name}.svg`, await render(eq, color));
+          log.textContent += `${tag} wrote ${name}.svg\n`;
+        } catch (e) {
+          failed++;
+          log.textContent += `${tag} FAILED ${name}: ${eq}\n${e.message || e}\n`;
+        }
+      }
+      if (failed) log.textContent += `${failed} of ${named.length} equations failed.\n`;
+      if (failed < named.length) save(await zip.generateAsync({ type: 'blob' }), 'equations.zip');
+    } catch (e) {
+      log.textContent = e.message || String(e);
+    } finally {
+      $('file').disabled = false;
+      $('file').value = '';
+    }
+  });
+};
+
+init().then(() => {
+  $('status').textContent = '';
+  $('file').disabled = false;
+  $('formula').oninput = $('color').oninput = update;
+  update();
+}).catch(e => {
+  $('status').textContent = 'Could not start: ' + (e.message || e);
+});
+</script>
+</body>
+</html>
