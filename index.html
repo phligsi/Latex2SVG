@@ -98,6 +98,30 @@ function cleanSvg(text) {
       if (a.name === 'class' || a.name.startsWith('data-')) el.removeAttribute(a.name);
     }
   }
+  // Adobe programs do not understand <use href="#id"> (only the old xlink:href),
+  // so put every glyph outline directly into the drawing instead.
+  const NS = 'http://www.w3.org/2000/svg';
+  const defs = new Map();
+  svg.querySelectorAll('defs [id]').forEach(n => defs.set(n.id, n));
+  svg.querySelectorAll('use').forEach(use => {
+    const ref = (use.getAttribute('href') || use.getAttribute('xlink:href') || '').replace(/^#/, '');
+    const src = defs.get(ref);
+    if (!src) { use.remove(); return; }
+    const path = doc.createElementNS(NS, 'path');
+    path.setAttribute('d', src.getAttribute('d'));
+    const x = +use.getAttribute('x') || 0, y = +use.getAttribute('y') || 0;
+    if (x || y) path.setAttribute('transform', `translate(${x} ${y})`);
+    use.replaceWith(path);
+  });
+  svg.querySelectorAll('defs').forEach(n => n.remove());
+  // Empty groups (left over from the renderer) and the HTML namespace are not needed.
+  for (let go = true; go;) {
+    go = false;
+    svg.querySelectorAll('g').forEach(g => { if (!g.childNodes.length) { g.remove(); go = true; } });
+  }
+  svg.removeAttribute('style');
+  [...svg.attributes].filter(a => a.name.startsWith('xmlns:') && a.name !== 'xmlns:xlink')
+    .forEach(a => svg.removeAttribute(a.name));
   const [, , w, h] = svg.getAttribute('viewBox').split(/\s+/);
   svg.setAttribute('width', `${w}pt`);
   svg.setAttribute('height', `${h}pt`);
