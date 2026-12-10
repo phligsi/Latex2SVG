@@ -16,21 +16,22 @@
 </style>
 </head>
 <body>
-<h1>LaTeX to SVG</h1>
-<p class="note">Everything runs in your browser. Nothing is uploaded or stored.</p>
-<p id="status">Loading (about 12 MB the first time)…</p>
+<h1>LaTeX2SVG Converter</h1>
+<p class="note "id="status">Loading Typst ...</p>
 <p><label>Colour <input type="color" id="color" value="#2b363a"></label></p>
 
-<h2>Single formula</h2>
+<h2>Input Formula</h2>
+<p class="note">Create a SVG image directly from this formula.</p>
 <textarea id="formula" rows="3">f_O = \cfrac{1}{2\cdot \pi \cdot \sqrt{LC}}</textarea>
 <div id="preview"></div>
 <button id="download" disabled>Download SVG</button>
 <pre id="error"></pre>
 
-<h2>Many formulas from a file</h2>
+<h2>Formulas from File</h2>
+<p class="note">Creates a SVG image from every formula in a file (supports CSV and Markdown format).</p>
 <p class="note">
-  <b>.md</b>: <code>$$ … $$</code> blocks, optionally followed by a <code>%%name%%</code> line.<br>
-  <b>.csv</b>: columns <code>valid_flag, equation, filename</code>. The header row is skipped; only rows with flag 1 are used.
+  <b>Markdown: </b> only considers <code>$$ … $$</code> blocks, optionally followed by a <code>%%name%%</code> line for file name specification.<br>
+  <b>CSV: </b>: columns <code>valid_flag, equation, image_filename</code>. The header row is skipped. Only rows with valid_flag 1 are used.
 </p>
 <input type="file" id="file" accept=".md,.markdown,.csv" disabled>
 <pre id="log"></pre>
