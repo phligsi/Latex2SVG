@@ -27,18 +27,18 @@
 </head>
 <body>
 <h1>LaTeX2SVG Converter</h1>
-<p class="note "id="status">Loading Typst ...</p>
+<p class="note "id="status">Loading dependencies ...</p>
 <p><label>Color <input type="color" id="color" value="#2b363a"></label></p>
 
 <h2>Input Formula</h2>
-<p class="note">Create a SVG image directly from this formula.</p>
+<p class="note">Create a .svg image from a Latex formula in the input field below.</p>
 <textarea id="formula" rows="3">f_0 = \cfrac{1}{2\cdot \pi \cdot \sqrt{LC}}</textarea>
 <div id="preview"></div>
 <button id="download" disabled>Download SVG</button>
 <pre id="error"></pre>
 
 <h2>Formulas from File</h2>
-<p class="note">Creates a SVG image from every formula in a file (supports CSV and Markdown format).</p>
+<p class="note">Create a .svg image from every formula found in a file (supports CSV and Markdown format).</p>
 <p class="note">
   <b>Markdown: </b> only considers <code>$$ … $$</code> blocks, optionally followed by a <code>%%name%%</code> line for file name specification.<br>
   <b>CSV: </b> columns <code>valid_flag, equation, image_filename</code>. The header row is skipped. Only rows with valid_flag 1 are used.
@@ -328,22 +328,25 @@ $('convert').onclick = () => {
     controls.forEach(c => c.disabled = true);
     try {
       const named = assignNames(items), zip = new JSZip(), color = $('color').value;
-      let failed = 0;
-      log.textContent = '';
+      const errors = [];
       for (const [i, [eq, name]] of named.entries()) {
-        const tag = `[${i + 1}/${named.length}]`;
+        log.textContent = `Converting ${i + 1}/${named.length}...`;
         try {
           zip.file(`${name}.svg`, await render(eq, color));
-          log.textContent += `${tag} wrote ${name}.svg\n`;
         } catch (e) {
-          failed++;
-          log.textContent += `${tag} FAILED ${name}: ${eq}\n${e.message || e}\n`;
+          errors.push(`[${i + 1}/${named.length}] FAILED ${name}: ${eq}\n${e.message || e}`);
         }
       }
-      if (failed) log.textContent += `${failed} of ${named.length} equations failed.\n`;
-      if (failed < named.length) save(await zip.generateAsync({ type: 'blob' }), 'equations.zip');
+      if (errors.length < named.length) {
+        save(await zip.generateAsync({ type: 'blob' }), 'equations.zip');
+      }
+      if (errors.length) {
+        log.textContent = `${errors.length} of ${named.length} equations failed.\n\n${errors.join('\n\n')}`;
+      } else {
+        log.textContent = `Successfully converted ${named.length} image${named.length === 1 ? '' : 's'}.`;
+      }
     } catch (e) {
-      log.textContent = e.message || String(e);
+      log.textContent = e.stack || e.message || String(e);
     } finally {
       controls.forEach(c => c.disabled = false);
     }
