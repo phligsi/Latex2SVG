@@ -8,6 +8,15 @@
   body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 16px; color: #222; background: #fff; }
   textarea { width: 100%; box-sizing: border-box; font: 14px monospace; padding: 8px; }
   button { padding: 6px 14px; }
+  remove {
+    background: none;
+    border: none;
+    color: #c22828;      
+    font-size: 18px;     /* Größe des X */
+    line-height: 1;
+    padding: 4px;        /* Vergrößert die Klickfläche, ohne das X größer zu machen */
+    cursor: pointer;
+  }
   #preview { border: 1px solid #ddd; min-height: 90px; display: flex; align-items: center; justify-content: center; padding: 16px; margin: 12px 0; overflow: auto; }
   #preview img { max-width: 100%; }
   pre { white-space: pre-wrap; }
@@ -18,7 +27,7 @@
 <body>
 <h1>LaTeX2SVG Converter</h1>
 <p class="note "id="status">Loading Typst ...</p>
-<p><label>Colour <input type="color" id="color" value="#2b363a"></label></p>
+<p><label>Color <input type="color" id="color" value="#2b363a"></label></p>
 
 <h2>Input Formula</h2>
 <p class="note">Create a SVG image directly from this formula.</p>
@@ -31,9 +40,14 @@
 <p class="note">Creates a SVG image from every formula in a file (supports CSV and Markdown format).</p>
 <p class="note">
   <b>Markdown: </b> only considers <code>$$ … $$</code> blocks, optionally followed by a <code>%%name%%</code> line for file name specification.<br>
-  <b>CSV: </b>: columns <code>valid_flag, equation, image_filename</code>. The header row is skipped. Only rows with valid_flag 1 are used.
+  <b>CSV: </b> columns <code>valid_flag, equation, image_filename</code>. The header row is skipped. Only rows with valid_flag 1 are used.
 </p>
 <input type="file" id="file" accept=".md,.markdown,.csv" disabled>
+<p class="note" id="fileinfo"></p>
+<p>
+  <button id="convert" hidden>Download SVGs</button>
+  <button id="remove" class="remove" aria-label="Remove file" hidden>&times;</button>
+</p>
 <pre id="log"></pre>
 
 <script type="module">
@@ -270,19 +284,46 @@ function assignNames(items) {
   });
 }
 
-$('file').onchange = () => {
-  const file = $('file').files[0];
-  if (!file) return;
-  enqueue(async () => {
-    const log = $('log');
-    $('file').disabled = true;
-    try {
-      const suffix = file.name.toLowerCase().split('.').pop();
-      if (!['csv', 'md', 'markdown'].includes(suffix)) throw new Error('Unsupported file type. Use .md, .markdown or .csv.');
-      const text = (await file.text()).replace(/^﻿/, '');
-      const items = suffix === 'csv' ? readCsv(text) : readMarkdown(text);
-      if (!items.length) throw new Error('No equations found in the file.');
+// A chosen file is only read and checked here. It is converted when "Download SVGs" is clicked.
+let pending = null;   // { name, items } of the checked file, or null
 
+function setPending(p) {
+  pending = p;
+  $('convert').hidden = $('remove').hidden = !p;
+  $('fileinfo').textContent = p ? `${p.name}: ${p.items.length} formula${p.items.length === 1 ? '' : 's'} found.` : '';
+}
+
+$('file').onchange = async () => {
+  const file = $('file').files[0];
+  setPending(null);
+  $('log').textContent = '';
+  if (!file) return;
+  try {
+    const suffix = file.name.toLowerCase().split('.').pop();
+    if (!['csv', 'md', 'markdown'].includes(suffix)) throw new Error('Unsupported file type. Use .md, .markdown or .csv.');
+    const text = (await file.text()).replace(/^\uFEFF/, '');
+    const items = suffix === 'csv' ? readCsv(text) : readMarkdown(text);
+    if (!items.length) throw new Error('No equations found in the file.');
+    setPending({ name: file.name, items });
+  } catch (e) {
+    $('file').value = '';
+    $('log').textContent = e.message || String(e);
+  }
+};
+
+$('remove').onclick = () => {
+  $('file').value = '';
+  $('log').textContent = '';
+  setPending(null);
+};
+
+$('convert').onclick = () => {
+  if (!pending) return;
+  const items = pending.items;
+  enqueue(async () => {
+    const log = $('log'), controls = [$('file'), $('convert'), $('remove')];
+    controls.forEach(c => c.disabled = true);
+    try {
       const named = assignNames(items), zip = new JSZip(), color = $('color').value;
       let failed = 0;
       log.textContent = '';
@@ -301,8 +342,7 @@ $('file').onchange = () => {
     } catch (e) {
       log.textContent = e.message || String(e);
     } finally {
-      $('file').disabled = false;
-      $('file').value = '';
+      controls.forEach(c => c.disabled = false);
     }
   });
 };
