@@ -8,7 +8,12 @@
   body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 16px; color: #222; background: #fff; }
   textarea { width: 100%; box-sizing: border-box; font: 14px monospace; padding: 8px; }
   button { padding: 6px 14px; }
-  remove {
+  #preview { border: 1px solid #ddd; min-height: 90px; display: flex; align-items: center; justify-content: center; padding: 16px; margin: 12px 0; overflow: auto; }
+  #preview img { max-width: 100%; }
+  pre { white-space: pre-wrap; }
+  #error { color: #a00; }
+  .note { color: #666; font-size: 14px; }
+  .remove-file {
     background: none;
     border: none;
     color: #c22828;      
@@ -17,11 +22,7 @@
     padding: 4px;        /* Vergrößert die Klickfläche, ohne das X größer zu machen */
     cursor: pointer;
   }
-  #preview { border: 1px solid #ddd; min-height: 90px; display: flex; align-items: center; justify-content: center; padding: 16px; margin: 12px 0; overflow: auto; }
-  #preview img { max-width: 100%; }
-  pre { white-space: pre-wrap; }
-  #error { color: #a00; }
-  .note { color: #666; font-size: 14px; }
+  .file-row { display: flex; align-items: center; gap: 6px; }
 </style>
 </head>
 <body>
@@ -31,7 +32,7 @@
 
 <h2>Input Formula</h2>
 <p class="note">Create a SVG image directly from this formula.</p>
-<textarea id="formula" rows="3">f_O = \cfrac{1}{2\cdot \pi \cdot \sqrt{LC}}</textarea>
+<textarea id="formula" rows="3">f_0 = \cfrac{1}{2\cdot \pi \cdot \sqrt{LC}}</textarea>
 <div id="preview"></div>
 <button id="download" disabled>Download SVG</button>
 <pre id="error"></pre>
@@ -43,10 +44,12 @@
   <b>CSV: </b> columns <code>valid_flag, equation, image_filename</code>. The header row is skipped. Only rows with valid_flag 1 are used.
 </p>
 <input type="file" id="file" accept=".md,.markdown,.csv" disabled>
-<p class="note" id="fileinfo"></p>
+<div class="file-row">
+  <p class="note" id="fileinfo"></p>
+  <button id="remove" class="remove-file" aria-label="Remove file" hidden>&times;</button>
+</div>
 <p>
   <button id="convert" hidden>Download SVGs</button>
-  <button id="remove" class="remove" aria-label="Remove file" hidden>&times;</button>
 </p>
 <pre id="log"></pre>
 
